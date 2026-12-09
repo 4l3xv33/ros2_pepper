@@ -1,0 +1,15 @@
+#!/bin/sh
+# Start the bundled ROS 2 node using only libraries from this installation.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export AMENT_PREFIX_PATH="$root"
+export LD_LIBRARY_PATH="$root/lib"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_VERSION=2 ROS_DISTRO=humble
+# The compact Gentoo prefix contains only the built-in C locale.
+export LC_ALL=C
+case "${1-}" in
+    talker|listener) program=$1; shift ;;
+    *) program=naoqi_driver_node ;;
+esac
+exec "$root/lib/ld-linux.so.2" --library-path "$root/lib" "$root/bin/$program" "$@"

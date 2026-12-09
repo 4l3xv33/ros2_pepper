@@ -1,163 +1,97 @@
-## Introduction
+# ROS 2 Humble on Pepper
 
-This project contains a set of patches and scripts to compile and run ROS 1 and ROS 2 onboard a Pepper robot, without the need of a tethered computer.
+Run a native ROS 2 Humble node on Pepper’s 32-bit Atom processor. The driver connects to the robot’s local NAOqi 2.5 service on port 9559. Other ROS 2 computers discover the node over DDS. Pepper can keep running the driver after the workstation disconnects.
 
-## Pre-requirements
+## Upstream credits
 
-Download and extract the [NaoQi C++ framework](http://doc.aldebaran.com/2-5/index_dev_guide.html) and Softbanks's crosstool chain and point the `AL_DIR` and `ALDE_CTC_CROSS` environment variables to their respective paths:
+- **Esteve Fernandez** created the original `ros2_pepper` project and its early onboard ROS 2 build. This fork focuses on ROS 2 Humble. The original ROS 1 and experimental ROS 2 build scripts and instructions are available at commit `d9108bb`. [Esteve’s project](https://github.com/esteve/ros2_pepper) · [Historical build and instructions](https://github.com/4l3xv33/ros2_pepper/tree/d9108bb957ca431a306e3422bb552e14e25ec0e1)
+- **RoboBreizh** built the 32-bit Gentoo environment for running ROS 2 Humble on Pepper 2.5. Our build uses their published environment, including its compiler and Humble libraries, to rebuild the onboard driver. [RoboBreizh’s Pepper Humble environment](https://github.com/RoboBreizh-RoboCup-Home/pepper_os_humble)
+- **ROS-NAOqi** developed the ROS 2 driver that connects to NAOqi. It already implemented the camera streams, sensor feedback, speech and motion interfaces exercised on this robot. [ROS-NAOqi driver](https://github.com/ros-naoqi/naoqi_driver2)
 
-```
-export AL_DIR=/home/NaoQi  <-- Or wherever you installed NaoQi
-export ALDE_CTC_CROSS=$AL_DIR/ctc-linux64-atom-2.5.2.74
-```
+## What this branch adds
 
-## Prepare cross-compiling environment
+We packaged the Humble driver and its runtime dependencies into a 65 MiB bundle that installs over SSH under the robot’s `nao` account. The build checks the upstream archive’s digest and requires no ROS 1 installation. We corrected the head-touch button IDs, made IMU reporting reflect the measurements available on each robot, and fixed driver shutdown and restart. We also added a workstation tool that checks successive sensor readings and pairs camera frames with their calibration messages. [Driver patches](patches/) · [Sensor verifier](scripts/verify_pepper.py)
 
-We're going to use Docker to set up a container that will compile all the tools for cross-compiling ROS and all of its dependencies. Go to https://https://www.docker.com/community-edition to download it and install it for your Linux distribution.
+## Tested on a physical Pepper
 
+On December 9, 2026, we ran the driver onboard a **Pepper 1.8A with NAOqi 2.5.10.7**. A Humble workstation received calibrated 320×240 front, bottom, depth and infrared streams over Wi-Fi, along with four-channel 48 kHz audio buffers, 20 joint positions, odometry, transforms, base IMU readings, laser, both sonars and diagnostics.
 
-1. Clone the project's repository
+We observed press and release events from the head, hand and bumper, confirmed a speech command completed, and exercised the configuration and language services. A head-yaw command produced measured movement. The base turned 5.2° and returned within 0.3° of its starting heading. A zero velocity command brought it to rest. The onboard driver then shut down cleanly and published all 12 available sensor and transform streams after restart. [Hardware test record and scope](HARDWARE_TEST.md)
 
-```
-$ git clone git clone https://github.com/esteve/ros2_pepper.git
-$ cd ros2_pepper
-```
+## Install the onboard driver
 
-## ROS 1
+If you already have `pepper-humble.tar.gz`, install it from a Linux workstation as shown below. To build it from this checkout, follow [Rebuild the bundle](#rebuild-the-bundle). Substitute your Pepper’s SSH destination as needed. SSH handles authentication.
 
-### Prepare the requirements for ROS 1
-
-The following script will create a Docker image and compile Python interpreters suitable for both the host and the robot.
-
-```
-./prepare_requirements_ros1.sh
+```bash
+./install.sh nao@192.168.0.92 ../pepper-humble.tar.gz
 ```
 
-### Build ROS 1 dependencies
+The installer checks the CPU, NAOqi version, available space and transfer checksum. It extracts to a versioned directory under `~/.pepper-ros2/releases` and switches `~/.pepper-ros2/current` after extraction. Installation uses the `nao` account. It can be repeated with the same bundle.
 
-Before we actually build ROS for Pepper, there's a bunch of dependencies we'll need to cross compile which are not available in Softbank's CTC:
+## Run on Pepper
 
-- console_bridge
-- poco
-- tinyxml2
-- urdfdom
-- urdfdom_headers
+In an SSH session on Pepper, run the following for Wi-Fi. Use `eth0` for a wired robot. Choose the same ROS domain on Pepper and on each workstation that will communicate with it. Domain 67 was used for the hardware test.
 
-```
-./build_ros1_dependencies.sh
+```bash
+export ROS_DOMAIN_ID=67
+~/.pepper-ros2/current/pepper-driver --ros-args -p nao_ip:=127.0.0.1 -p network_interface:=wlan0
 ```
 
-### Build ROS 1
+Ctrl-C stops a foreground driver. To run it independently of the SSH session, start it with `nohup` and redirect its output. Start one instance at a time because NAOqi gives its event callbacks unique names.
 
-Finally! Type the following, go grab a coffee and after a while you'll have an entire base ROS distro built for Pepper.
-
-```
-./build_ros1.sh
-```
-
-### Copy ROS and its dependencies to the robot
-
-By now you should have the following inside .ros-root in the current directory:
-
-- Python 2.7 built for Pepper (.ros-root/Python-2.7.13)
-- All the dependencies required by ROS (.ros-root/ros1_dependencies)
-- A ROS workspace with ROS Kinetic built for Pepper (.ros-root/ros1_inst)
-- A helper script that will set up the ROS workspace in the robot (.ros-root/setup_ros1_pepper.bash)
-
-We're going to copy these to the robot, assuming that your robot is connected to your network, type the following:
-
-```
-$ scp -r .ros-root nao@IP_ADDRESS_OF_YOUR_ROBOT:.ros-root
+```bash
+export ROS_DOMAIN_ID=67
+nohup ~/.pepper-ros2/current/pepper-driver --ros-args -p nao_ip:=127.0.0.1 -p network_interface:=wlan0 \
+  > ~/.pepper-ros2/driver.log 2>&1 < /dev/null &
+echo $! > ~/.pepper-ros2/driver.pid
 ```
 
-### Run ROS 1 from inside Pepper
+To stop that instance, run `kill -TERM "$(cat ~/.pepper-ros2/driver.pid)"` on Pepper. The installer leaves startup under operator control after a reboot.
 
-Now that we have it all in the robot, let's give it a try:
+## Use it from a ROS 2 workstation
 
-*SSH into the robot*
+On a workstation with ROS 2 Humble, set the domain and enable LAN discovery. The verifier subscribes to each stream, validates image payloads against their calibration, and requires successive timestamps. A Pepper 1.8A has a three-axis base IMU. The driver detects which inertial measurements the firmware actually provides.
 
-```
-$ ssh nao@IP_ADDRESS_OF_YOUR_ROBOT
-```
-
-*Source (not run) the setup script*
-
-```
-$ source .ros-root/setup_ros1_pepper.bash
+```bash
+source ./setup_workstation.bash
+export ROS_DOMAIN_ID=67 ROS_LOCALHOST_ONLY=0
+ros2 node info /naoqi_driver
+python3 scripts/verify_pepper.py --timeout 60
+ros2 topic pub --once /speech std_msgs/msg/String "{data: 'Hello from ROS two'}"
 ```
 
-*Start naoqi_driver, note that NETWORK\_INTERFACE may be either wlan0 or eth0, pick the appropriate interface if your robot is connected via wifi or ethernet*
+This workstation’s checkout includes the Humble Pepper interfaces and a compiled workstation driver in `.pepper-build/workstation`. `setup_workstation.bash` selects them. On a new workstation, install `ros-humble-naoqi-bridge-msgs` to inspect Pepper-specific audio, touch, joint-command and service interfaces. Standard images, laser, odometry, transforms and joint feedback use the standard ROS 2 message packages.
 
-```
-$ roslaunch naoqi_driver naoqi_driver.launch nao_ip:=IP_ADDRESS_OF_YOUR_ROBOT \
-    roscore_ip:=IP_ADDRESS_OF_YOUR_ROBOT network_interface:=NETWORK_INTERFACE
-```
+| Function | ROS 2 interfaces |
+| --- | --- |
+| Cameras | `/camera/{front,bottom,depth,ir}/image_raw` and matching `camera_info` on the tested Pepper |
+| Motion feedback | `/joint_states`, `/odom`, `/tf`, `/imu/base` |
+| Range and status | `/laser`, `/sonar/front`, `/sonar/back`, `/diagnostics` |
+| Microphones and contact | `/audio`, `/head_touch`, `/hand_touch`, `/bumper` |
+| Commands | `/speech`, `/joint_angles`, `/cmd_vel`, `/move_base_simple/goal` |
+| Robot and language | `/naoqi_driver/get_robot_config`, `/naoqi_driver/get_language`, `/naoqi_driver/set_language` |
 
-## ROS 2
+The compact install also includes the native Humble C++ talker and listener. Run `~/.pepper-ros2/current/pepper-driver talker` and `~/.pepper-ros2/current/pepper-driver listener` in separate shells on the same domain to check DDS independently of the hardware driver. Use the workstation for the general `ros2` CLI and development tools.
 
-BEWARE: The ROS 2 port is still experimental and incomplete, simple sensors such as the bumpers work, but the camera driver has not been ported yet.
+## Rebuild the bundle
 
-The following instructions require that you have ROS 1 built for Pepper.
+Use an x86-64 Linux build host with support for i686 executables and unprivileged Bubblewrap namespaces. The build uses Python 3.9+, GNU tar, xz-utils, binutils, patch, util-linux and bubblewrap. Allow 16 GiB of free temporary space and about 2 GiB for the downloaded archive. `TMPDIR` selects the scratch location for driver compilation. Packaging uses the chosen build directory for its temporary files.
 
-### Prepare the requirements for ROS 2
-
-The following script will create a Docker image and compile Python interpreters suitable for both the host and the robot.
-
-```
-./prepare_requirements_ros2.sh
-```
-
-### Build ROS 2
-
-Let's now build ROS 2 for Pepper:
-
-```
+```bash
 ./build_ros2.sh
+./install.sh nao@192.168.0.92
 ```
 
-### Copy ROS 2 and its dependencies to the robot
+The build checks the immutable registry layer and inner archive hashes, applies the Pepper hardware and lifecycle patches, recompiles the node and `libnaoqi_driver.so` with the archived i686 compiler and assembles `.pepper-build/pepper-humble.tar.gz`. The bundle contains the native driver, Fast DDS, message type support, runtime loader, URDF and image transport plugins.
 
-Besides the ROS 1 binaries and its dependencies, we'll now a few more directories inside .ros-root in our current directory:
+## Optional workstation driver
 
-- Python 3.6 built for Pepper (.ros-root/Python-3.6.1)
-- A ROS 2 workspace built for Pepper (.ros-root/ros2_inst)
+A workstation can also run the driver while Pepper provides NAOqi over Wi-Fi. For this mode, stop the onboard instance first. On an Ubuntu 22.04 Humble development workstation, install `ros-humble-naoqi-driver`, then build the included 2.5 compatibility patch. It supports the legacy touch callback interface on this firmware.
 
-We're going to copy these to the robot, assuming that your robot is connected to your network, type the following:
-
+```bash
+source /opt/ros/humble/setup.bash
+./build_host_driver.sh
+source .pepper-build/host_driver_ws/install/local_setup.bash
+export ROS_DOMAIN_ID=67
+ros2 launch naoqi_driver naoqi_driver.launch.py nao_ip:=192.168.0.92
 ```
-$ scp -r .ros-root nao@IP_ADDRESS_OF_YOUR_ROBOT:.ros-root
-```
-
-### Run ROS 2 from inside Pepper
-
-Now that we have it all in the robot, let's give it a try:
-
-*SSH into the robot*
-
-```
-$ ssh nao@IP_ADDRESS_OF_YOUR_ROBOT
-```
-
-*Source (not run) the setup script*
-
-```
-$ source .ros-root/setup_ros2_pepper.bash
-```
-
-ROS 2 does not have a something like roslaunch yet, so you'll have to run naoqi_driver directly:
-
-*Start naoqi_driver, note that NETWORK\_INTERFACE may be either wlan0 or eth0, pick the appropriate interface if your robot is connected via wifi or ethernet*
-
-```
-$ naoqi_driver_node --qi-url=tcp://IP_ADDRESS_OF_YOUR_ROBOT:9559 \
-    --roscore_ip=IP_ADDRESS_OF_YOUR_ROBOT --network_interface=NETWORK_INTERFACE \
-    --namespace=naoqi_driver
-```
-
-## Demos
-
-The folks at the [Universidad Rey Juan Carlos](http://robotica.gsyc.es/) and [Intelligent Robotics](http://inrobots.es/) have produced the following video showing a Pepper robot runnning ROS onboard using the code from this repository:
-
-[![Pepper Navigation](http://img.youtube.com/vi/0wIWJHMchaU/0.jpg)](https://www.youtube.com/watch?v=0wIWJHMchaU "Pepper Navigation")
-
-Enjoy!

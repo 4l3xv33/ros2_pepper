@@ -1,0 +1,537 @@
+diff --git a/include/naoqi_driver/naoqi_driver.hpp b/include/naoqi_driver/naoqi_driver.hpp
+index 19dcd80..d0946e3 100644
+--- a/include/naoqi_driver/naoqi_driver.hpp
++++ b/include/naoqi_driver/naoqi_driver.hpp
+@@ -79,6 +79,7 @@ public:
+    * @brief Register the ROS components and start the ROS loop.
+    */
+   void run();
++  void runWhile(bool (*keep_running)());
+ 
+   /**
+    * @brief Set the Session object
+diff --git a/src/converters/imu.cpp b/src/converters/imu.cpp
+index c62ca25..98da595 100644
+--- a/src/converters/imu.cpp
++++ b/src/converters/imu.cpp
+@@ -19,7 +19,8 @@
+ * LOCAL includes
+ */
+ #include "imu.hpp"
+-#include "../tools/from_any_value.hpp"
++#include <algorithm>
++#include <cmath>
+ 
+ /*
+ * ROS includes
+@@ -39,7 +40,6 @@ namespace converter {
+   {
+     if(location == IMU::TORSO){
+       msg_imu_.header.frame_id = "base_link";
+-      data_names_list_.push_back("DCM/Time");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleX/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleY/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleZ/Sensor/Value");
+@@ -52,7 +52,6 @@ namespace converter {
+     }
+     else if(location == IMU::BASE){
+       msg_imu_.header.frame_id = "base_footprint";
+-      data_names_list_.push_back("DCM/Time");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleX/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleY/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleZ/Sensor/Value");
+@@ -80,48 +79,75 @@ namespace converter {
+     callbacks_[action] = cb;
+   }
+ 
+-  void ImuConverter::callAll(const std::vector<message_actions::MessageAction>& actions)
++  bool ImuConverter::hasChannels() const
+   {
+-    // Get inertial data
+-    std::vector<float> memData;
+     try {
+-        qi::AnyValue anyvalues = p_memory_.call<qi::AnyValue>("getListData", data_names_list_);
+-        tools::fromAnyValueToFloatVector(anyvalues, memData);
++      const auto keys = p_memory_.call<std::vector<std::string>>("getDataList", std::string("InertialSensor"));
++      for (size_t start = 0; start < data_names_list_.size(); start += 3) {
++        if (std::all_of(data_names_list_.begin() + start, data_names_list_.begin() + start + 3,
++                        [&](const std::string& key) { return std::find(keys.begin(), keys.end(), key) != keys.end(); })) {
++          return true;
++        }
++      }
++      return false;
+     } catch (const std::exception& e) {
+-      std::cerr << "Exception caught in ImuConverter: " << e.what() << std::endl;
+-      return;
++      // Keep polling if the key inventory is temporarily unavailable.
++      std::cerr << "Cannot enumerate " << name_ << " sensor keys: " << e.what() << std::endl;
++      return true;
+     }
+-    // angle (X,Y,Z) = memData(1,2,3);
+-    // gyro  (X,Y,Z) = memData(4,5,6);
+-    // acc   (X,Y,Z) = memData(7,8,9);
+-
+-    const rclcpp::Time& stamp = helpers::Time::now();
+-    msg_imu_.header.stamp = stamp;
+-
+-    tf2::Quaternion tf_quat;
+-    tf_quat.setRPY( memData[1], memData[2], memData[3] );
+-    msg_imu_.orientation = tf2::toMsg( tf_quat );
+-
+-    //msg_imu_.orientation = tf::createQuaternionMsgFromRollPitchYaw(
+-    //                            memData[1],
+-    //                            memData[2],
+-    //                            memData[3]);
+-
+-    msg_imu_.angular_velocity.x = memData[4];
+-    msg_imu_.angular_velocity.y = memData[5];
+-    msg_imu_.angular_velocity.z = memData[6];
+-
+-    msg_imu_.linear_acceleration.x = memData[7];
+-    msg_imu_.linear_acceleration.y = memData[8];
+-    msg_imu_.linear_acceleration.z = memData[9];
+-
+-    // Covariances unknown
+-    msg_imu_.orientation_covariance[0] = -1;
+-    msg_imu_.angular_velocity_covariance[0] = -1;
+-    msg_imu_.linear_acceleration_covariance[0] = -1;
++  }
+ 
++  static bool readVector(const qi::AnyReferenceVector& values, size_t start, geometry_msgs::msg::Vector3& output)
++  {
++    double axes[3];
++    for (size_t axis = 0; axis < 3; ++axis) {
++      const auto value = values[start + axis].content();
++      if (!value.isValid() || (value.kind() != qi::TypeKind_Float && value.kind() != qi::TypeKind_Int)) {
++        return false;
++      }
++      axes[axis] = value.toDouble();
++      if (!std::isfinite(axes[axis])) {
++        return false;
++      }
++    }
++    output.x = axes[0];
++    output.y = axes[1];
++    output.z = axes[2];
++    return true;
++  }
+ 
+-    for( message_actions::MessageAction action: actions )
++  void ImuConverter::callAll(const std::vector<message_actions::MessageAction>& actions)
++  {
++    geometry_msgs::msg::Vector3 angles, gyro, acceleration;
++    bool has_angles, has_gyro, has_acceleration;
++    try {
++      qi::AnyValue sample = p_memory_.call<qi::AnyValue>("getListData", data_names_list_);
++      const auto values = sample.asListValuePtr();
++      if (values.size() != data_names_list_.size()) {
++        return;
++      }
++      has_angles = readVector(values, 0, angles);
++      has_gyro = readVector(values, 3, gyro);
++      has_acceleration = readVector(values, 6, acceleration);
++    } catch (const std::exception& e) {
++      std::cerr << "Cannot read " << name_ << ": " << e.what() << std::endl;
++      return;
++    }
++    if (!has_angles && !has_gyro && !has_acceleration) {
++      return;
++    }
++    tf2::Quaternion orientation;
++    orientation.setRPY(angles.x, angles.y, angles.z);
++    msg_imu_.header.stamp = helpers::Time::now();
++    msg_imu_.orientation = tf2::toMsg(orientation);
++    msg_imu_.angular_velocity = gyro;
++    msg_imu_.linear_acceleration = acceleration;
++    // sensor_msgs/Imu uses zero for unknown uncertainty and -1 for an absent measurement.
++    msg_imu_.orientation_covariance[0] = has_angles ? 0.0 : -1.0;
++    msg_imu_.angular_velocity_covariance[0] = has_gyro ? 0.0 : -1.0;
++    msg_imu_.linear_acceleration_covariance[0] = has_acceleration ? 0.0 : -1.0;
++
++    for (const auto action : actions)
+     {
+       callbacks_[action]( msg_imu_ );
+     }
+diff --git a/src/converters/imu.hpp b/src/converters/imu.hpp
+index 7db127e..0f810ab 100644
+--- a/src/converters/imu.hpp
++++ b/src/converters/imu.hpp
+@@ -55,6 +55,8 @@ public:
+ 
+   virtual void reset();
+ 
++  bool hasChannels() const;
++
+   void registerCallback( const message_actions::MessageAction action, Callback_t cb );
+ 
+   virtual void callAll(const std::vector<message_actions::MessageAction>& actions);
+diff --git a/src/converters/joint_state.cpp b/src/converters/joint_state.cpp
+index 1a61f72..6dda0f4 100644
+--- a/src/converters/joint_state.cpp
++++ b/src/converters/joint_state.cpp
+@@ -67,7 +67,8 @@ void JointStateConverter::reset()
+   mimic_.clear();
+   for(std::map< std::string, urdf::JointSharedPtr >::iterator i = model.joints_.begin(); i != model.joints_.end(); i++){
+     if(i->second->mimic){
+-      mimic_.insert(make_pair(i->first, i->second->mimic));
++      // Keep the description after the URDF parser and its plugin are released.
++      mimic_.emplace(i->first, *i->second->mimic);
+     }
+   }
+   // pre-fill joint states message
+@@ -141,11 +142,10 @@ void JointStateConverter::callAll( const std::vector<message_actions::MessageAct
+   msg_joint_states_.effort = al_joint_torques;
+ 
+   // for mimic map
+-  for(MimicMap::iterator i = mimic_.begin(); i != mimic_.end(); i++){
+-    if(joint_state_map.find(i->second->joint_name) != joint_state_map.end()){
+-      double pos = joint_state_map[i->second->joint_name] * i->second->multiplier + i->second->offset;
+-      joint_state_map[i->first] = pos;
+-    }
++  for (const auto& joint : mimic_) {
++    const auto source = joint_state_map.find(joint.second.joint_name);
++    if (source != joint_state_map.end())
++      joint_state_map[joint.first] = source->second * joint.second.multiplier + joint.second.offset;
+   }
+ 
+   // reset the transforms we want to use at this time
+diff --git a/src/converters/joint_state.hpp b/src/converters/joint_state.hpp
+index f8ee078..fb48bc4 100644
+--- a/src/converters/joint_state.hpp
++++ b/src/converters/joint_state.hpp
+@@ -46,7 +46,7 @@ class JointStateConverter : public BaseConverter<JointStateConverter>
+ 
+   typedef boost::shared_ptr<tf2_ros::Buffer> BufferPtr;
+ 
+-  typedef std::map<std::string, urdf::JointMimicSharedPtr> MimicMap;
++  typedef std::map<std::string, urdf::JointMimic> MimicMap;
+ 
+ public:
+   JointStateConverter( const std::string& name, const float& frequency, const BufferPtr& tf2_buffer, const qi::SessionPtr& session );
+diff --git a/src/event/touch.cpp b/src/event/touch.cpp
+index d48f16c..eb8f82a 100644
+--- a/src/event/touch.cpp
++++ b/src/event/touch.cpp
+@@ -23,11 +23,14 @@
+ #include <rclcpp/rclcpp.hpp>
+ 
+ #include <qi/anyobject.hpp>
++#include <qi/os.hpp>
++#include <qi/type/dynamicobjectbuilder.hpp>
+ 
+ #include <naoqi_driver/recorder/globalrecorder.hpp>
+ #include <naoqi_driver/message_actions.h>
+ 
+ #include "touch.hpp"
++#include "../helpers/driver_helpers.hpp"
+ 
+ namespace naoqi
+ {
+@@ -39,7 +42,8 @@ TouchEventRegister<T>::TouchEventRegister()
+ 
+ template<class T>
+ TouchEventRegister<T>::TouchEventRegister( const std::string& name, const std::vector<std::string> keys, const float& frequency, const qi::SessionPtr& session )
+-  : p_memory_( session->service("ALMemory").value()),
++  : session_(session),
++    p_memory_( session->service("ALMemory").value()),
+     isStarted_(false),
+     isPublishing_(false),
+     isRecording_(false),
+@@ -59,6 +63,9 @@ TouchEventRegister<T>::TouchEventRegister( const std::string& name, const std::v
+     keys_[i] = *it;
+ 
+   name_ = name;
++  const auto& version = helpers::driver::getNaoqiVersion(session);
++  if (version.major == 2 && version.minor == 5)
++    callback_name_ = "Ros2Touch_" + name + "_" + qi::os::generateUuid();
+ }
+ 
+ template<class T>
+@@ -82,39 +89,28 @@ void TouchEventRegister<T>::resetRecorder( boost::shared_ptr<naoqi::recorder::Gl
+ template<class T>
+ void TouchEventRegister<T>::startProcess()
+ {
+-  boost::mutex::scoped_lock start_lock(mutex_);
+-  if (!isStarted_)
+-  {
+-    if (subscriptions_.empty())
+-    {
+-      for (const auto& key : keys_) {
+-        auto subscriber = p_memory_.call<qi::AnyObject>("subscriber", key);
+-        qi::SignalLink subscription = subscriber.connect("signal", [=](const qi::AnyValue& v){ touchCallback(key, v); }).value();
+-        subscriptions_.emplace_back(std::move(subscriber), std::move(subscription));
+-      }
+-    }
+-    isStarted_ = true;
++  boost::mutex::scoped_lock lifecycle_lock(subscription_mutex_);
++  if (isStarted_)
++    return;
++  try {
++    registerCallback();
++  } catch (...) {
++    unregisterCallback();
++    throw;
+   }
++  boost::mutex::scoped_lock state_lock(mutex_);
++  isStarted_ = true;
+ }
+ 
+ template<class T>
+ void TouchEventRegister<T>::stopProcess()
+ {
+-  boost::mutex::scoped_lock stop_lock(mutex_);
+-  if (isStarted_)
++  boost::mutex::scoped_lock lifecycle_lock(subscription_mutex_);
+   {
+-    if (!subscriptions_.empty()){
+-      for (const auto& subscription : subscriptions_) {
+-        try {
+-          subscription.subscriber.disconnect(subscription.link).value();
+-        } catch (const std::exception& e) {
+-          std::cerr << "Error attempting to clean-up ALMemory subscription: " << e.what() << std::endl;
+-        }
+-      }
+-      subscriptions_.clear();
+-    }
++    boost::mutex::scoped_lock state_lock(mutex_);
+     isStarted_ = false;
+   }
++  unregisterCallback();
+ }
+ 
+ template<class T>
+@@ -156,11 +152,58 @@ void TouchEventRegister<T>::isDumping(bool state)
+ template<class T>
+ void TouchEventRegister<T>::registerCallback()
+ {
++  boost::weak_ptr<TouchEventRegister<T>> weak = this->shared_from_this();
++  if (!callback_name_.empty()) {
++    // NAOqi 2.5 cannot return ALMemory's subscriber object to libqi 3.
++    qi::DynamicObjectBuilder callback;
++    callback.advertiseMethod("onTouch", [weak](std::string key, qi::AnyValue value, qi::AnyValue) {
++      if (auto self = weak.lock())
++        self->touchCallback(key, value);
++    });
++    callback_id_ = session_->registerService(callback_name_, callback.object()).value();
++    for (const auto& key : keys_) {
++      p_memory_.call<void>("subscribeToEvent", key, callback_name_, "onTouch");
++      legacy_keys_.push_back(key);
++    }
++    return;
++  }
++  for (const auto& key : keys_) {
++    auto subscriber = p_memory_.call<qi::AnyObject>("subscriber", key);
++    const auto link = subscriber.connect("signal", [weak, key](const qi::AnyValue& value) {
++      if (auto self = weak.lock())
++        self->touchCallback(key, value);
++    }).value();
++    subscriptions_.emplace_back(std::move(subscriber), link);
++  }
+ }
+ 
+ template<class T>
+ void TouchEventRegister<T>::unregisterCallback()
+ {
++  for (const auto& key : legacy_keys_) {
++    try {
++      p_memory_.call<void>("unsubscribeToEvent", key, callback_name_);
++    } catch (const std::exception& e) {
++      std::cerr << "Error removing " << key << " subscription: " << e.what() << std::endl;
++    }
++  }
++  legacy_keys_.clear();
++  if (callback_id_) {
++    try {
++      session_->unregisterService(callback_id_).value();
++    } catch (const std::exception& e) {
++      std::cerr << "Error removing touch service: " << e.what() << std::endl;
++    }
++    callback_id_ = 0;
++  }
++  for (const auto& subscription : subscriptions_) {
++    try {
++      subscription.subscriber.disconnect(subscription.link).value();
++    } catch (const std::exception& e) {
++      std::cerr << "Error removing touch signal: " << e.what() << std::endl;
++    }
++  }
++  subscriptions_.clear();
+ }
+ 
+ template<class T>
+@@ -228,7 +271,7 @@ void TouchEventRegister<T>::touchCallbackMessage(const std::string &key, bool &s
+   for(std::vector<std::string>::const_iterator it = keys_.begin(); it != keys_.end(); ++it, ++i)
+   {
+     if ( key == it->c_str() ) {
+-      msg.button = i;
++      msg.button = naoqi_bridge_msgs::msg::HeadTouch::BUTTON_FRONT + i;
+       msg.state = state?(naoqi_bridge_msgs::msg::HeadTouch::STATE_PRESSED):(naoqi_bridge_msgs::msg::HeadTouch::STATE_RELEASED);
+     }
+   }
+diff --git a/src/event/touch.hpp b/src/event/touch.hpp
+index 5276ce9..22811b4 100644
+--- a/src/event/touch.hpp
++++ b/src/event/touch.hpp
+@@ -95,6 +95,9 @@ private:
+ 
+   qi::SessionPtr session_;
+   qi::AnyObject p_memory_;
++  std::string callback_name_;
++  unsigned int callback_id_ = 0;
++  std::vector<std::string> legacy_keys_;
+ 
+   struct SubscriberAndLink {
+     SubscriberAndLink(qi::AnyObject subscriber, qi::SignalLink link)
+@@ -109,6 +112,7 @@ private:
+   std::string name_;
+ 
+   boost::mutex mutex_;
++  boost::mutex subscription_mutex_;
+ 
+   bool isStarted_;
+   bool isPublishing_;
+diff --git a/src/external_registration.cpp b/src/external_registration.cpp
+index 903cf13..9e786a5 100644
+--- a/src/external_registration.cpp
++++ b/src/external_registration.cpp
+@@ -31,13 +31,11 @@
+ #include "naoqi_driver/tools.hpp"
+ #include "naoqi_driver/ros_helpers.hpp"
+ 
+-boost::weak_ptr<naoqi::Driver> driver_weak;
++static volatile sig_atomic_t stop_requested = 0;
+ 
+ void sigint_handler(int sig)
+ {
+-  if (auto driver = driver_weak.lock()) {
+-    driver->stop();
+-  }
++  stop_requested = 1;
+ }
+ 
+ int main(int argc, char** argv)
+@@ -56,9 +54,6 @@ int main(int argc, char** argv)
+   rclcpp::init(argc, argv);
+   auto bs = boost::make_shared<naoqi::Driver>();
+ 
+-  // Setup the time helper
+-  naoqi::helpers::Node::setNode(bs);
+-
+   // Retrieve the parameters
+   bs->declare_parameter<std::string>("nao_ip", "127.0.0.1");
+   bs->declare_parameter<int>("nao_port", 9559);
+@@ -106,6 +101,8 @@ int main(int argc, char** argv)
+ 
+   if (connection.hasError()) {
+     std::cout << BOLDRED << connection.error() <<  RESETCOLOR << std::endl;
++    bs.reset();
++    rclcpp::shutdown();
+     return EXIT_FAILURE;
+   }
+   // The session needs to listen on the network to process audio callbacks.
+@@ -113,15 +110,17 @@ int main(int argc, char** argv)
+     session->listen(listen_url);
+ 
+   // Pass the create session to the driver node, and init the node
++  naoqi::helpers::Node::setNode(bs);
+   bs->setQiSession(session);
+ 
+   // Run the driver node. Stop it on SIGINT.
+-  driver_weak = bs;
+   signal(SIGINT, sigint_handler);
+-  bs->run();
+-  driver_weak.reset();
++  signal(SIGTERM, sigint_handler);
++  bs->runWhile([] { return stop_requested == 0; });
+ 
+-  // Close the qi::Session and shutdown ROS.
++  // Destroy the driver while both NAOqi and the ROS context are available.
++  naoqi::helpers::Node::setNode({});
++  bs.reset();
+   app.session()->close();
+   rclcpp::shutdown();
+   return EXIT_SUCCESS;
+diff --git a/src/naoqi_driver.cpp b/src/naoqi_driver.cpp
+index a6c86ae..05f0bc7 100644
+--- a/src/naoqi_driver.cpp
++++ b/src/naoqi_driver.cpp
+@@ -139,6 +139,11 @@ Driver::~Driver()
+ }
+ 
+ void Driver::run()
++{
++  runWhile([] { return true; });
++}
++
++void Driver::runWhile(bool (*keep_running)())
+ {
+   loadBootConfig();
+   auto robot_desc_pub = tools::publishRobotDescription(this, robot_);
+@@ -209,10 +214,12 @@ void Driver::run()
+             << std::endl;
+   std::cout << "Starting ROS loop" << std::endl;
+ 
+-  while ( keep_looping )
++  while (keep_looping && keep_running())
+   {
+     this->rosIteration();
+   }
++  if (keep_looping)
++    stop();
+ }
+ 
+ /**
+@@ -714,32 +721,28 @@ void Driver::registerDefaultConverter()
+     registerConverter( dc, dp, dr );
+   }
+ 
+-  /** IMU TORSO **/
+-  if ( imu_torso_enabled )
+-  {
+-    boost::shared_ptr<publisher::BasicPublisher<sensor_msgs::msg::Imu> > imutp = boost::make_shared<publisher::BasicPublisher<sensor_msgs::msg::Imu> >( "imu/torso" );
+-    boost::shared_ptr<recorder::BasicRecorder<sensor_msgs::msg::Imu> > imutr = boost::make_shared<recorder::BasicRecorder<sensor_msgs::msg::Imu> >( "imu/torso" );
+-    boost::shared_ptr<converter::ImuConverter> imutc = boost::make_shared<converter::ImuConverter>( "imu_torso", converter::IMU::TORSO, imu_torso_frequency, sessionPtr_);
+-    imutc->registerCallback( message_actions::PUBLISH, boost::bind(&publisher::BasicPublisher<sensor_msgs::msg::Imu>::publish, imutp, ph::_1) );
+-    imutc->registerCallback( message_actions::RECORD, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::write, imutr, ph::_1) );
+-    imutc->registerCallback( message_actions::LOG, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::bufferize, imutr, ph::_1) );
+-    registerConverter( imutc, imutp, imutr );
+-  }
+-
+-  if(robot_ == robot::PEPPER)
+-  {
+-    /** IMU BASE **/
+-    if ( imu_base_enabled )
+-    {
+-      boost::shared_ptr<publisher::BasicPublisher<sensor_msgs::msg::Imu> > imubp = boost::make_shared<publisher::BasicPublisher<sensor_msgs::msg::Imu> >( "imu/base" );
+-      boost::shared_ptr<recorder::BasicRecorder<sensor_msgs::msg::Imu> > imubr = boost::make_shared<recorder::BasicRecorder<sensor_msgs::msg::Imu> >( "imu/base" );
+-      boost::shared_ptr<converter::ImuConverter> imubc = boost::make_shared<converter::ImuConverter>( "imu_base", converter::IMU::BASE, imu_base_frequency, sessionPtr_);
+-      imubc->registerCallback( message_actions::PUBLISH, boost::bind(&publisher::BasicPublisher<sensor_msgs::msg::Imu>::publish, imubp, ph::_1) );
+-      imubc->registerCallback( message_actions::RECORD, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::write, imubr, ph::_1) );
+-      imubc->registerCallback( message_actions::LOG, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::bufferize, imubr, ph::_1) );
+-      registerConverter( imubc, imubp, imubr );
++  auto registerImu = [&](const std::string& body, converter::IMU::Location location, size_t frequency) {
++    const std::string topic = "imu/" + body;
++    auto imu = boost::make_shared<converter::ImuConverter>("imu_" + body, location, frequency, sessionPtr_);
++    if (!imu->hasChannels()) {
++      std::cout << "Skipping " << topic << ": no complete three-axis sensor group" << std::endl;
++      return;
+     }
+-  } // endif PEPPER
++    using ImuPublisher = publisher::BasicPublisher<sensor_msgs::msg::Imu>;
++    using ImuRecorder = recorder::BasicRecorder<sensor_msgs::msg::Imu>;
++    auto publisher = boost::make_shared<ImuPublisher>(topic);
++    auto recorder = boost::make_shared<ImuRecorder>(topic);
++    imu->registerCallback(message_actions::PUBLISH, boost::bind(&ImuPublisher::publish, publisher, ph::_1));
++    imu->registerCallback(message_actions::RECORD, boost::bind(&ImuRecorder::write, recorder, ph::_1));
++    imu->registerCallback(message_actions::LOG, boost::bind(&ImuRecorder::bufferize, recorder, ph::_1));
++    registerConverter(imu, publisher, recorder);
++  };
++  if (imu_torso_enabled) {
++    registerImu("torso", converter::IMU::TORSO, imu_torso_frequency);
++  }
++  if (robot_ == robot::PEPPER && imu_base_enabled) {
++    registerImu("base", converter::IMU::BASE, imu_base_frequency);
++  }
+ 
+   /** Front Camera */
+   if ( camera_front_enabled )
