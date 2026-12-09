@@ -12,3 +12,5 @@ Python-*
 *_sources/
 .ros-root/
 ccache-build
+/.pepper-build/
+__pycache__/

@@ -1,0 +1,272 @@
+--- a/include/naoqi_driver/naoqi_driver.hpp
++++ b/include/naoqi_driver/naoqi_driver.hpp
+@@ -19,6 +19,7 @@
+ #ifndef NAOQI_DRIVER_HPP
+ #define NAOQI_DRIVER_HPP
+ 
++#include <atomic>
+ #include <vector>
+ #include <queue>
+ 
+@@ -244,7 +245,7 @@
+   bool publish_enabled_;
+   bool record_enabled_;
+   bool log_enabled_;
+-  bool keep_looping;
++  std::atomic<bool> keep_looping;
+   bool has_stereo;
+ 
+   const size_t freq_;
+--- a/src/converters/joint_state.cpp
++++ b/src/converters/joint_state.cpp
+@@ -72,7 +72,8 @@
+   mimic_.clear();
+   for(std::map< std::string, urdf::JointSharedPtr >::iterator i = model.joints_.begin(); i != model.joints_.end(); i++){
+     if(i->second->mimic){
+-      mimic_.insert(make_pair(i->first, i->second->mimic));
++      // Keep values independent of the URDF parser plugin lifetime.
++      mimic_.emplace(i->first, *i->second->mimic);
+     }
+   }
+   // pre-fill joint states message
+@@ -138,8 +139,8 @@
+ 
+   // for mimic map
+   for(MimicMap::iterator i = mimic_.begin(); i != mimic_.end(); i++){
+-    if(joint_state_map.find(i->second->joint_name) != joint_state_map.end()){
+-      double pos = joint_state_map[i->second->joint_name] * i->second->multiplier + i->second->offset;
++    if(joint_state_map.find(i->second.joint_name) != joint_state_map.end()){
++      double pos = joint_state_map[i->second.joint_name] * i->second.multiplier + i->second.offset;
+       joint_state_map[i->first] = pos;
+     }
+   }
+--- a/src/converters/joint_state.hpp
++++ b/src/converters/joint_state.hpp
+@@ -46,7 +46,7 @@
+ 
+   typedef boost::shared_ptr<tf2_ros::Buffer> BufferPtr;
+ 
+-  typedef std::map<std::string, urdf::JointMimicSharedPtr> MimicMap;
++  typedef std::map<std::string, urdf::JointMimic> MimicMap;
+ 
+ public:
+   JointStateConverter( const std::string& name, const float& frequency, const BufferPtr& tf2_buffer, const qi::SessionPtr& session );
+--- a/src/external_registration.cpp
++++ b/src/external_registration.cpp
+@@ -30,7 +30,7 @@
+ #include "naoqi_driver/tools.hpp"
+ #include "naoqi_driver/ros_helpers.hpp"
+ 
+-int main(int argc, char** argv) {
++static int runDriver(int argc, char** argv) {
+   const std::string no_password = "no_password";
+   std::string protocol = "tcp://";
+   
+@@ -41,11 +41,10 @@
+   std::string network_interface;
+ 
+   // Initialize ROS and create the driver Node
+-  rclcpp::init(argc, argv);
++  qi::ApplicationSession app(argc, argv);
+   boost::shared_ptr<naoqi::Driver> bs = boost::make_shared<naoqi::Driver>();
+ 
+-  // Setup the time helper
+-  naoqi::helpers::Node::setNode(bs);
++
+   
+   // Retrieve the parameters
+   bs->declare_parameter<std::string>("nao_ip", "127.0.0.1");
+@@ -73,7 +72,6 @@
+ 
+   // Build the q::ApplicationSession, and connect the associated session
+   qi::Url url(protocol + nao_ip + ":" + std::to_string(nao_port));
+-  qi::ApplicationSession app(argc, argv);
+ 
+ #if LIBQI_VERSION >= 29
+   if (password.compare(no_password) != 0) {
+@@ -86,30 +84,54 @@
+   }
+ #endif
+ 
+-  qi::Future<void> connection = app.session()->connect(url);
+-  
+-  if (connection.hasError()) {
+-    std::cout << BOLDRED << connection.error() <<  RESETCOLOR << std::endl;
+-    return 0;
++  auto session = app.session();
++  unsigned int serviceId = 0;
++  int status = 0;
++  try {
++    qi::Future<void> connection = session->connect(url);
++    connection.value(5000);
++    naoqi::helpers::Node::setNode(bs);
++    bs->setQiSession(session);
++    serviceId = session->registerService("ROS-Driver", bs).value();
++    bs->init();
++    std::cout << "naoqi_driver initialized" << std::endl;
++    app.run();
++  } catch (const std::exception& e) {
++    std::cerr << "NAOqi driver failed at " << url.str() << ": " << e.what() << std::endl;
++    status = 1;
+   }
+-  
+-  // Register the ROS-Driver service and init the driver node
+-  app.session()->registerService("ROS-Driver", bs);
+ 
+-  // Pass the create session to the driver node, and init the node
+-  bs->setQiSession(app.session());
+-  bs->init();
+-  std::cout << BOLDYELLOW 
+-            << "naoqi_driver initialized" 
+-            << RESETCOLOR 
+-            << std::endl;
+-  
+-  // Run the qi::ApplicationSession
+-  app.run();
+-  
+-  // Stop the driver service, close the qi::Session and stop ROS
+-  bs->stopService();
+-  app.session()->close();
+-  rclcpp::shutdown();
+-  return 0;
++  // End callbacks and destroy every ROS entity while the ROS context is still live.
++  try {
++    bs->stopService();
++    if (serviceId) {
++      session->unregisterService(serviceId).value(5000);
++    }
++  } catch (const std::exception& e) {
++    std::cerr << "Driver cleanup failed: " << e.what() << std::endl;
++    status = 1;
++  }
++  try {
++    session->close().value(5000);
++  } catch (const std::exception& e) {
++    std::cerr << "NAOqi session close failed: " << e.what() << std::endl;
++    status = 1;
++  }
++  naoqi::helpers::Node::setNode({});
++  bs.reset();
++  return status;
+ }
++
++int main(int argc, char** argv) {
++  int status = 1;
++  auto context = rclcpp::contexts::get_global_default_context();
++  try {
++    // qi::Application handles SIGINT/SIGTERM and returns control to runDriver.
++    context->init(argc, argv);
++    status = runDriver(argc, argv);
++  } catch (const std::exception& e) {
++    std::cerr << "Cannot start NAOqi driver: " << e.what() << std::endl;
++  }
++  context->shutdown("NAOqi driver stopped");
++  return status;
++}
+--- a/src/naoqi_driver.cpp
++++ b/src/naoqi_driver.cpp
+@@ -120,7 +120,7 @@
+   publish_enabled_(false),
+   record_enabled_(false),
+   log_enabled_(false),
+-  keep_looping(true),
++  keep_looping(false),
+   recorder_(boost::make_shared<recorder::GlobalRecorder>("naoqi_driver")),
+   buffer_duration_(helpers::recorder::bufferDefaultDuration) {}
+ 
+@@ -138,72 +138,20 @@
+   registerDefaultConverter();
+   registerDefaultSubscriber();
+   registerDefaultServices();
++  for (auto& publisher : pub_map_) {
++    publisher.second.reset(this);
++  }
++  for (auto& subscriber : subscribers_) {
++    subscriber.reset(this);
++  }
++  for (auto& service : services_) {
++    service.reset(this);
++  }
++  for (auto& event : event_map_) {
++    event.second.resetPublisher(this);
++  }
++  startPublishing();
+   startRosLoop();
+-
+-  /* TEMPORARY CODE, TO ORGANIZE, REPLACING MASTER URI METHOD */
+-  // To avoid two calls to this function happening at the same time
+-  boost::mutex::scoped_lock lock( mutex_conv_queue_ );
+-
+-  // Stopping the loop if there is any
+-  stopRosLoop();
+-
+-  // Reinitializing ROS Node
+-  // {
+-  //   nhPtr_.reset();
+-  //   std::cout << "nodehandle reset " << std::endl;
+-  //   ros_env::setMasterURI( uri, network_interface );
+-  //   nhPtr_.reset( new ros::NodeHandle("~") );
+-  // }
+-
+-  if(converters_.empty())
+-  {
+-    // If there is no converters, create them
+-    // (converters only depends on Naoqi, resetting the
+-    // Ros node has no impact on them)
+-    std::cout << BOLDRED << "going to register converters" << RESETCOLOR << std::endl;
+-    registerDefaultConverter();
+-    registerDefaultSubscriber();
+-//    startRosLoop();
+-  }
+-  else
+-  {
+-    std::cout << "NOT going to re-register the converters" << std::endl;
+-    // If some converters are already there, then
+-    // we just need to reset the registered publisher
+-    // using the ROS node
+-    typedef std::map< std::string, publisher::Publisher > publisher_map;
+-    for_each( publisher_map::value_type &pub, pub_map_ )
+-    {
+-      pub.second.reset(this);
+-    }
+-
+-    for_each( subscriber::Subscriber& sub, subscribers_ )
+-    {
+-      sub.reset(this);
+-    }
+-
+-    for_each( service::Service& srv, services_ )
+-    {
+-      srv.reset(this);
+-    }
+-  }
+-
+-  if (!event_map_.empty()) {
+-    typedef std::map< std::string, event::Event > event_map;
+-    for_each( event_map::value_type &event, event_map_ )
+-    {
+-      event.second.resetPublisher(this);
+-    }
+-  }
+-  // Start publishing again
+-  startPublishing();
+-
+-  if ( !keep_looping )
+-  {
+-    std::cout << "going to start ROS loop" << std::endl;
+-    startRosLoop();
+-  }
+-  /* END */
+ }
+ 
+ // }
+@@ -235,6 +183,9 @@
+   converters_.clear();
+   subscribers_.clear();
+   event_map_.clear();
++  services_.clear();
++  pub_map_.clear();
++  rec_map_.clear();
+ }
+ 
+ 

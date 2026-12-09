@@ -1,0 +1,230 @@
+--- a/src/converters/imu.cpp
++++ b/src/converters/imu.cpp
+@@ -19,7 +19,8 @@
+ * LOCAL includes
+ */
+ #include "imu.hpp"
+-#include "../tools/from_any_value.hpp"
++#include <algorithm>
++#include <cmath>
+ 
+ /*
+ * ROS includes
+@@ -44,7 +45,6 @@
+   {
+     if(location == IMU::TORSO){
+       msg_imu_.header.frame_id = "base_link";
+-      data_names_list_.push_back("DCM/Time");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleX/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleY/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensor/AngleZ/Sensor/Value");
+@@ -57,7 +57,6 @@
+     }
+     else if(location == IMU::BASE){
+       msg_imu_.header.frame_id = "base_footprint";
+-      data_names_list_.push_back("DCM/Time");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleX/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleY/Sensor/Value");
+       data_names_list_.push_back("Device/SubDeviceList/InertialSensorBase/AngleZ/Sensor/Value");
+@@ -85,46 +84,73 @@
+     callbacks_[action] = cb;
+   }
+ 
++  bool ImuConverter::hasChannels() const
++  {
++    try {
++      const auto keys = p_memory_.call<std::vector<std::string>>("getDataList", std::string("InertialSensor"));
++      for (size_t start = 0; start < data_names_list_.size(); start += 3) {
++        if (std::all_of(data_names_list_.begin() + start, data_names_list_.begin() + start + 3,
++                        [&](const std::string& key) { return std::find(keys.begin(), keys.end(), key) != keys.end(); })) {
++          return true;
++        }
++      }
++      return false;
++    } catch (const std::exception& e) {
++      // Keep polling if the key inventory is temporarily unavailable.
++      std::cerr << "Cannot enumerate " << name_ << " sensor keys: " << e.what() << std::endl;
++      return true;
++    }
++  }
++
++  static bool readVector(const qi::AnyReferenceVector& values, size_t start, geometry_msgs::msg::Vector3& output)
++  {
++    double axes[3];
++    for (size_t axis = 0; axis < 3; ++axis) {
++      const auto value = values[start + axis].content();
++      if (!value.isValid() || (value.kind() != qi::TypeKind_Float && value.kind() != qi::TypeKind_Int)) {
++        return false;
++      }
++      axes[axis] = value.toDouble();
++      if (!std::isfinite(axes[axis])) {
++        return false;
++      }
++    }
++    output.x = axes[0];
++    output.y = axes[1];
++    output.z = axes[2];
++    return true;
++  }
++
+   void ImuConverter::callAll(const std::vector<message_actions::MessageAction>& actions)
+   {
+-    // Get inertial data
+-    std::vector<float> memData;
++    geometry_msgs::msg::Vector3 angles, gyro, acceleration;
++    bool has_angles, has_gyro, has_acceleration;
+     try {
+-        qi::AnyValue anyvalues = p_memory_.call<qi::AnyValue>("getListData", data_names_list_);
+-        tools::fromAnyValueToFloatVector(anyvalues, memData);
++      qi::AnyValue sample = p_memory_.call<qi::AnyValue>("getListData", data_names_list_);
++      const auto values = sample.asListValuePtr();
++      if (values.size() != data_names_list_.size()) {
++        return;
++      }
++      has_angles = readVector(values, 0, angles);
++      has_gyro = readVector(values, 3, gyro);
++      has_acceleration = readVector(values, 6, acceleration);
+     } catch (const std::exception& e) {
+-      std::cerr << "Exception caught in ImuConverter: " << e.what() << std::endl;
++      std::cerr << "Cannot read " << name_ << ": " << e.what() << std::endl;
+       return;
+     }
+-    // angle (X,Y,Z) = memData(1,2,3);
+-    // gyro  (X,Y,Z) = memData(4,5,6);
+-    // acc   (X,Y,Z) = memData(7,8,9);
+-
+-    const rclcpp::Time& stamp = helpers::Time::now();
+-    msg_imu_.header.stamp = stamp;
+-
+-    tf2::Quaternion tf_quat;
+-    tf_quat.setRPY( memData[1], memData[2], memData[3] );
+-    msg_imu_.orientation = tf2::toMsg( tf_quat );
+-
+-    //msg_imu_.orientation = tf::createQuaternionMsgFromRollPitchYaw(
+-    //                            memData[1],
+-    //                            memData[2],
+-    //                            memData[3]);
+-
+-    msg_imu_.angular_velocity.x = memData[4];
+-    msg_imu_.angular_velocity.y = memData[5];
+-    msg_imu_.angular_velocity.z = memData[6];
+-
+-    msg_imu_.linear_acceleration.x = memData[7];
+-    msg_imu_.linear_acceleration.y = memData[8];
+-    msg_imu_.linear_acceleration.z = memData[9];
+-
+-    // Covariances unknown
+-    msg_imu_.orientation_covariance[0] = -1;
+-    msg_imu_.angular_velocity_covariance[0] = -1;
+-    msg_imu_.linear_acceleration_covariance[0] = -1;
+-
++    if (!has_angles && !has_gyro && !has_acceleration) {
++      return;
++    }
++    tf2::Quaternion orientation;
++    orientation.setRPY(angles.x, angles.y, angles.z);
++    msg_imu_.header.stamp = helpers::Time::now();
++    msg_imu_.orientation = tf2::toMsg(orientation);
++    msg_imu_.angular_velocity = gyro;
++    msg_imu_.linear_acceleration = acceleration;
++    // sensor_msgs/Imu uses zero for unknown uncertainty and -1 for an absent measurement.
++    msg_imu_.orientation_covariance[0] = has_angles ? 0.0 : -1.0;
++    msg_imu_.angular_velocity_covariance[0] = has_gyro ? 0.0 : -1.0;
++    msg_imu_.linear_acceleration_covariance[0] = has_acceleration ? 0.0 : -1.0;
+ 
+     for_each( message_actions::MessageAction action, actions )
+     {
+--- a/src/converters/imu.hpp
++++ b/src/converters/imu.hpp
+@@ -55,6 +55,8 @@
+ 
+   virtual void reset();
+ 
++  bool hasChannels() const;
++
+   void registerCallback( const message_actions::MessageAction action, Callback_t cb );
+ 
+   virtual void callAll(const std::vector<message_actions::MessageAction>& actions);
+--- a/src/event/touch.cpp
++++ b/src/event/touch.cpp
+@@ -232,14 +232,15 @@
+ template<class T>
+ void TouchEventRegister<T>::touchCallbackMessage(std::string &key, bool &state, naoqi_bridge_msgs::msg::HeadTouch &msg)
+ {
+-  int i = 0;
+-  for(std::vector<std::string>::const_iterator it = keys_.begin(); it != keys_.end(); ++it, ++i)
+-  {
+-    if ( key == it->c_str() ) {
+-      msg.button = i;
+-      msg.state = state?(naoqi_bridge_msgs::msg::HeadTouch::STATE_PRESSED):(naoqi_bridge_msgs::msg::HeadTouch::STATE_RELEASED);
+-    }
+-  }
++  using HeadTouch = naoqi_bridge_msgs::msg::HeadTouch;
++  if (key == "FrontTactilTouched") {
++    msg.button = HeadTouch::BUTTON_FRONT;
++  } else if (key == "MiddleTactilTouched") {
++    msg.button = HeadTouch::BUTTON_MIDDLE;
++  } else if (key == "RearTactilTouched") {
++    msg.button = HeadTouch::BUTTON_REAR;
++  }
++  msg.state = state ? HeadTouch::STATE_PRESSED : HeadTouch::STATE_RELEASED;
+ }
+ 
+ // http://stackoverflow.com/questions/8752837/undefined-reference-to-template-class-constructor
+--- a/src/naoqi_driver.cpp
++++ b/src/naoqi_driver.cpp
+@@ -719,32 +719,28 @@
+     registerConverter( dc, dp, dr );
+   }
+ 
+-  /** IMU TORSO **/
+-  if ( imu_torso_enabled )
+-  {
+-    boost::shared_ptr<publisher::BasicPublisher<sensor_msgs::msg::Imu> > imutp = boost::make_shared<publisher::BasicPublisher<sensor_msgs::msg::Imu> >( "imu/torso" );
+-    boost::shared_ptr<recorder::BasicRecorder<sensor_msgs::msg::Imu> > imutr = boost::make_shared<recorder::BasicRecorder<sensor_msgs::msg::Imu> >( "imu/torso" );
+-    boost::shared_ptr<converter::ImuConverter> imutc = boost::make_shared<converter::ImuConverter>( "imu_torso", converter::IMU::TORSO, imu_torso_frequency, sessionPtr_);
+-    imutc->registerCallback( message_actions::PUBLISH, boost::bind(&publisher::BasicPublisher<sensor_msgs::msg::Imu>::publish, imutp, _1) );
+-    imutc->registerCallback( message_actions::RECORD, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::write, imutr, _1) );
+-    imutc->registerCallback( message_actions::LOG, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::bufferize, imutr, _1) );
+-    registerConverter( imutc, imutp, imutr );
+-  }
+-
+-  if(robot_ == robot::PEPPER)
+-  {
+-    /** IMU BASE **/
+-    if ( imu_base_enabled )
+-    {
+-      boost::shared_ptr<publisher::BasicPublisher<sensor_msgs::msg::Imu> > imubp = boost::make_shared<publisher::BasicPublisher<sensor_msgs::msg::Imu> >( "imu/base" );
+-      boost::shared_ptr<recorder::BasicRecorder<sensor_msgs::msg::Imu> > imubr = boost::make_shared<recorder::BasicRecorder<sensor_msgs::msg::Imu> >( "imu/base" );
+-      boost::shared_ptr<converter::ImuConverter> imubc = boost::make_shared<converter::ImuConverter>( "imu_base", converter::IMU::BASE, imu_base_frequency, sessionPtr_);
+-      imubc->registerCallback( message_actions::PUBLISH, boost::bind(&publisher::BasicPublisher<sensor_msgs::msg::Imu>::publish, imubp, _1) );
+-      imubc->registerCallback( message_actions::RECORD, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::write, imubr, _1) );
+-      imubc->registerCallback( message_actions::LOG, boost::bind(&recorder::BasicRecorder<sensor_msgs::msg::Imu>::bufferize, imubr, _1) );
+-      registerConverter( imubc, imubp, imubr );
+-    }
+-  } // endif PEPPER
++  auto registerImu = [&](const std::string& body, converter::IMU::Location location, size_t frequency) {
++    const std::string topic = "imu/" + body;
++    auto imu = boost::make_shared<converter::ImuConverter>("imu_" + body, location, frequency, sessionPtr_);
++    if (!imu->hasChannels()) {
++      std::cout << "Skipping " << topic << ": no complete three-axis sensor group" << std::endl;
++      return;
++    }
++    using ImuPublisher = publisher::BasicPublisher<sensor_msgs::msg::Imu>;
++    using ImuRecorder = recorder::BasicRecorder<sensor_msgs::msg::Imu>;
++    auto publisher = boost::make_shared<ImuPublisher>(topic);
++    auto recorder = boost::make_shared<ImuRecorder>(topic);
++    imu->registerCallback(message_actions::PUBLISH, boost::bind(&ImuPublisher::publish, publisher, _1));
++    imu->registerCallback(message_actions::RECORD, boost::bind(&ImuRecorder::write, recorder, _1));
++    imu->registerCallback(message_actions::LOG, boost::bind(&ImuRecorder::bufferize, recorder, _1));
++    registerConverter(imu, publisher, recorder);
++  };
++  if (imu_torso_enabled) {
++    registerImu("torso", converter::IMU::TORSO, imu_torso_frequency);
++  }
++  if (robot_ == robot::PEPPER && imu_base_enabled) {
++    registerImu("base", converter::IMU::BASE, imu_base_frequency);
++  }
+ 
+   /** Front Camera */
+   if ( camera_front_enabled )
