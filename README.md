@@ -2,9 +2,25 @@
 
 Run a native ROS 2 Humble node on Pepper’s 32-bit Atom processor. The driver connects to the robot’s local NAOqi 2.5 service on port 9559. Other ROS 2 computers discover the node over DDS. Pepper can keep running the driver after the workstation disconnects.
 
+## Upstream credits
+
+- **Esteve Fernandez** created the original `ros2_pepper` project and its early onboard ROS 2 build. This branch descends from his repository and preserves the original cross-compilation scripts in `legacy/`. Run those scripts from that directory to reproduce the historical build. [Esteve’s project](https://github.com/esteve/ros2_pepper) · [Legacy build instructions](legacy/README.md)
+- **RoboBreizh** built the 32-bit Gentoo environment for running ROS 2 Humble on Pepper 2.5. Our build uses their published environment, including its compiler and Humble libraries, to rebuild the onboard driver. [RoboBreizh’s Pepper Humble environment](https://github.com/RoboBreizh-RoboCup-Home/pepper_os_humble)
+- **ROS-NAOqi** developed the ROS 2 driver that connects to NAOqi. It already implemented the camera streams, sensor feedback, speech and motion interfaces exercised on this robot. [ROS-NAOqi driver](https://github.com/ros-naoqi/naoqi_driver2)
+
+## What this branch adds
+
+We packaged the Humble driver and its runtime dependencies into a 65 MiB bundle that installs over SSH under the robot’s `nao` account. The build checks the upstream archive’s digest and requires no ROS 1 installation. We corrected the head-touch button IDs, made IMU reporting reflect the measurements available on each robot, and fixed driver shutdown and restart. We also added a workstation tool that checks successive sensor readings and pairs camera frames with their calibration messages. [Driver patches](patches/) · [Sensor verifier](scripts/verify_pepper.py)
+
+## Tested on a physical Pepper
+
+On December 9, 2026, we ran the driver onboard a **Pepper 1.8A with NAOqi 2.5.10.7**. A Humble workstation received calibrated 320×240 front, bottom, depth and infrared streams over Wi-Fi, along with four-channel 48 kHz audio buffers, 20 joint positions, odometry, transforms, base IMU readings, laser, both sonars and diagnostics.
+
+We observed press and release events from the head, hand and bumper, confirmed a speech command completed, and exercised the configuration and language services. A head-yaw command produced measured movement. The base turned 5.2° and returned within 0.3° of its starting heading. A zero velocity command brought it to rest. The onboard driver then shut down cleanly and published all 12 available sensor and transform streams after restart. [Hardware test record and scope](HARDWARE_TEST.md)
+
 ## Install the onboard driver
 
-From this checkout on a Linux workstation, install the supplied `pepper-humble.tar.gz` bundle. Substitute your Pepper’s SSH destination as needed. SSH handles authentication.
+If you already have `pepper-humble.tar.gz`, install it from a Linux workstation as shown below. To build it from this checkout, follow [Rebuild the bundle](#rebuild-the-bundle). Substitute your Pepper’s SSH destination as needed. SSH handles authentication.
 
 ```bash
 ./install.sh nao@192.168.0.92 ../pepper-humble.tar.gz
@@ -66,7 +82,7 @@ Use an x86-64 Linux build host with support for i686 executables and unprivilege
 ./install.sh nao@192.168.0.92
 ```
 
-The build checks the immutable registry layer and inner archive hashes, applies the Pepper hardware and lifecycle patches, recompiles the node and `libnaoqi_driver.so` with the archived i686 compiler and assembles `.pepper-build/pepper-humble.tar.gz`. The bundle contains the native driver, Fast DDS, message type support, runtime loader, URDF and image transport plugins. The build uses the RoboBreizh Pepper Humble environment and the ROS-NAOqi driver. [RoboBreizh build](https://github.com/RoboBreizh-RoboCup-Home/pepper_os_humble) · [ROS-NAOqi driver](https://github.com/ros-naoqi/naoqi_driver2)
+The build checks the immutable registry layer and inner archive hashes, applies the Pepper hardware and lifecycle patches, recompiles the node and `libnaoqi_driver.so` with the archived i686 compiler and assembles `.pepper-build/pepper-humble.tar.gz`. The bundle contains the native driver, Fast DDS, message type support, runtime loader, URDF and image transport plugins.
 
 ## Optional workstation driver
 
@@ -79,7 +95,3 @@ source .pepper-build/host_driver_ws/install/local_setup.bash
 export ROS_DOMAIN_ID=67
 ros2 launch naoqi_driver naoqi_driver.launch.py nao_ip:=192.168.0.92
 ```
-
-For observed values and the scope of the physical checks, see the [hardware test record](HARDWARE_TEST.md).
-
-The original cross-compilation scripts and instructions are in `legacy/`. Run them from that directory if reproducing the historical build.
