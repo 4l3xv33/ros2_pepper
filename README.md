@@ -4,7 +4,7 @@ Run a native ROS 2 Humble node on Pepper’s 32-bit Atom processor. The driver c
 
 ## Upstream credits
 
-- **Esteve Fernandez** created the original `ros2_pepper` project and its early onboard ROS 2 build. This branch descends from his repository and preserves the original cross-compilation scripts in `legacy/`. Run those scripts from that directory to reproduce the historical build. [Esteve’s project](https://github.com/esteve/ros2_pepper) · [Legacy build instructions](legacy/README.md)
+- **Esteve Fernandez** created the original `ros2_pepper` project and its early onboard ROS 2 build. This fork focuses on ROS 2 Humble. The original ROS 1 and experimental ROS 2 build scripts and instructions are available at commit `d9108bb`. [Esteve’s project](https://github.com/esteve/ros2_pepper) · [Historical build and instructions](https://github.com/4l3xv33/ros2_pepper/tree/d9108bb957ca431a306e3422bb552e14e25ec0e1)
 - **RoboBreizh** built the 32-bit Gentoo environment for running ROS 2 Humble on Pepper 2.5. Our build uses their published environment, including its compiler and Humble libraries, to rebuild the onboard driver. [RoboBreizh’s Pepper Humble environment](https://github.com/RoboBreizh-RoboCup-Home/pepper_os_humble)
 - **ROS-NAOqi** developed the ROS 2 driver that connects to NAOqi. It already implemented the camera streams, sensor feedback, speech and motion interfaces exercised on this robot. [ROS-NAOqi driver](https://github.com/ros-naoqi/naoqi_driver2)
 
