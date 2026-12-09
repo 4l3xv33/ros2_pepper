@@ -1,0 +1,20 @@
+[Unit]
+Description=Pepper onboard ROS 2 Humble driver
+After=naoqi.service
+PartOf=naoqi.service
+
+[Service]
+Type=simple
+Environment=ROS_DOMAIN_ID=67 ROS_LOCALHOST_ONLY=0
+ExecStartPre=/bin/sh -c '/sbin/ip -4 -o addr show dev wlan0 | /bin/grep -q "inet "'
+ExecStartPre=/usr/bin/timeout 8 /opt/aldebaran/bin/qicli call ALMotion.getRobotVelocity
+ExecStartPre=/usr/bin/timeout 8 /opt/aldebaran/bin/qicli call ALVideoDevice.getCameraIndexes
+ExecStart=/home/nao/.pepper-ros2/current/pepper-driver --ros-args -p nao_ip:=127.0.0.1 -p network_interface:=wlan0
+Restart=always
+RestartSec=8
+TimeoutStartSec=25
+TimeoutStopSec=30
+SyslogIdentifier=pepper-ros2
+
+[Install]
+WantedBy=default.target

@@ -19,4 +19,10 @@ Tested on December 9, 2026 with a physical Pepper 1.8A, NAOqi 2.5.10.7, i686 Gen
 
 The installed bundle is 67,997,484 bytes. Its SHA-256 is `12eb1ab0bc2ad70a7720d2c63ea3a80efd004b356578802fe4d2486cc3ca6e4d`. A clean build from the pinned SDK reproduced both the i686 driver library and node executable byte for byte.
 
-Pepper’s base provides a full IMU. Its torso firmware exposes only two tilt values, so the driver omits the three-axis torso IMU topic on this unit. Head tracking and background movement were temporarily suspended for the joint test and their original enabled states were restored. This run exercised the interfaces above. Long-duration operation, power cycling, other Pepper revisions, autonomous navigation and speech recognition were outside the hardware test.
+Pepper’s base provides a full IMU. Its torso firmware exposes only two tilt values, so the driver omits the three-axis torso IMU topic on this unit. Head tracking and background movement were temporarily suspended for the joint test and their original enabled states were restored. Long-duration operation, other Pepper revisions, autonomous navigation and speech recognition were outside the hardware test.
+
+## Boot with the driver and manual profile enabled
+
+After a normal chest-button shutdown and power-on, a new Linux boot ID confirmed a fresh boot. The `pepper-ros2.service` user unit launched the onboard driver 49 seconds into startup. Without an SSH start command, the workstation discovered `/naoqi_driver`, received two samples with advancing timestamps from each of the 12 available sensor and transform groups, and received `English` from `/naoqi_driver/get_language`.
+
+At 90 and 106 seconds into the same boot, all five social abilities reported disabled and stopped. Automatic activity launches were off, no behavior or dialog topic was active, the base was stationary, and base collision protection was enabled. Earlier in startup, NAOqi logged BasicAwareness starting and stopping about 0.06 seconds apart.
