@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package uuid="pepper-ros2" version="0.1.0">
+  <names><name lang="en_US">ROS 2 Humble driver</name></names>
+  <descriptions><description lang="en_US">ROS 2 interfaces for Pepper on NAOqi 2.5.</description></descriptions>
+  <requirements>
+    <robotRequirement model="JULIETTE"/>
+    <naoqiRequirement minVersion="2.5" maxVersion="2.5"/>
+  </requirements>
+  <supportedLanguages><language>en_US</language></supportedLanguages>
+  <services>
+    <service name="driver" execStart="./start-driver" autorun="true"/>
+  </services>
+  <executableFiles>
+    <file path="start-driver"/>
+    <file path="runtime/pepper-driver"/>
+    <file path="runtime/lib/ld-linux.so.2"/>
+    <file path="runtime/bin/naoqi_driver_node"/>
+    <file path="runtime/bin/talker"/>
+    <file path="runtime/bin/listener"/>
+  </executableFiles>
+</package>

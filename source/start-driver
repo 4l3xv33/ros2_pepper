@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+package_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+# An existing SSH installation may already manage the same driver at boot.
+unit=pepper-ros2.service
+if [ -L "$HOME/.config/systemd/user/default.target.wants/$unit" ] ||
+   systemctl --user is-active --quiet "$unit"; then
+    echo "The systemd installation of $unit is enabled or active. Skipping the packaged driver." >&2
+    exit 1
+fi
+
+export ROS_DOMAIN_ID=67 ROS_LOCALHOST_ONLY=0
+# The package manager may start this service before Wi-Fi and NAOqi are ready.
+until /sbin/ip -4 -o addr show dev wlan0 | grep -q 'inet ' &&
+      timeout 8 /opt/aldebaran/bin/qicli call ALMotion.getRobotVelocity >/dev/null &&
+      timeout 8 /opt/aldebaran/bin/qicli call ALVideoDevice.getCameraIndexes >/dev/null; do
+    sleep 8
+done
+
+exec "$package_dir/runtime/pepper-driver" --ros-args -p nao_ip:=127.0.0.1 -p network_interface:=wlan0

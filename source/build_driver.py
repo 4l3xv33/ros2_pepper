@@ -1,14 +1,10 @@
-#!/usr/bin/env python3
 """Rebuild Pepper's patched 32-bit driver from the pinned RoboBreizh development archive."""
 
-import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
-from fetch_runtime import archive_is_valid
 
 
 DRIVER_SRC = Path("catkin_ros2/src/naoqi_driver2")
@@ -16,9 +12,7 @@ DRIVER_BUILD = Path("catkin_ros2/build/naoqi_driver")
 
 
 def build(archive, output):
-    if not archive_is_valid(archive):
-        raise ValueError("Expected the verified pepper_os.tar.lzma from fetch_runtime.py")
-    patches = Path(__file__).resolve().parents[1] / "patches"
+    patches = Path(__file__).resolve().parent / "patches"
     node = output.with_name("naoqi_driver_node")
     if output == node:
         raise ValueError("Output must name the driver library")
@@ -64,14 +58,3 @@ def build(archive, output):
             os.replace(stage / "libnaoqi_driver.so", output)
             os.replace(stage / "naoqi_driver_node", node)
     print(f"Built {output} and {node}")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
-    parser.add_argument("output", type=Path, help="output shared library; naoqi_driver_node is written alongside it")
-    args = parser.parse_args()
-    try:
-        build(args.archive, args.output)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"Build failed: {exc}\n")

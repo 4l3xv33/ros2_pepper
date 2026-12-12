@@ -1,19 +1,14 @@
-#!/usr/bin/env python3
 """Pack the i686 Humble driver and its runtime closure from the RoboBreizh archive."""
 
-import argparse
 from collections import defaultdict, deque
 from contextlib import contextmanager
-import gzip
 import lzma
 from pathlib import Path
 import posixpath
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
-import tempfile
 
 
 DRIVER = "catkin_ros2/install/naoqi_driver"
@@ -189,39 +184,3 @@ def pack(sdk, root, driver_library, driver_node):
             raise ValueError(f"Missing required runtime resource {name}")
     shutil.copyfile(Path(__file__).with_name("pepper-driver"), root / "pepper-driver")
     (root / "pepper-driver").chmod(0o755)
-
-
-def metadata(entry):
-    entry.uid = entry.gid = entry.mtime = 0
-    entry.uname = entry.gname = ""
-    return entry
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="SDK archive from fetch_runtime.py, compressed or plain tar")
-    parser.add_argument("output", type=Path, help="destination .tar.gz")
-    parser.add_argument("--driver-library", type=Path, help="use this rebuilt i686 libnaoqi_driver.so")
-    parser.add_argument("--driver-node", type=Path, help="use this rebuilt i686 naoqi_driver_node executable")
-    args = parser.parse_args()
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as tempdir:
-        temp = Path(tempdir)
-        root = temp / "runtime"
-        with open_archive(args.archive, temp) as archive:
-            print("Indexing SDK and collecting driver dependencies", flush=True)
-            pack(SDK(archive), root, args.driver_library, args.driver_node)
-        with (temp / "compact.tar.gz").open("wb") as out:
-            with gzip.GzipFile(filename="", fileobj=out, mode="wb", compresslevel=6, mtime=0) as gz:
-                with tarfile.open(fileobj=gz, mode="w|") as bundle:
-                    for entry in sorted(root.iterdir()):
-                        bundle.add(entry, arcname=entry.name, filter=metadata)
-        (temp / "compact.tar.gz").replace(args.output)
-    print(f"Created {args.output} ({args.output.stat().st_size:,} bytes)")
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, ValueError, lzma.LZMAError, tarfile.TarError, subprocess.CalledProcessError) as exc:
-        sys.exit(str(exc))

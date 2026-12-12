@@ -1,12 +1,9 @@
-#!/usr/bin/env python3
 """Download the published RoboBreizh i686 ROS 2 Humble runtime."""
 
-import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 import tarfile
 import tempfile
 from urllib.request import Request, urlopen
@@ -96,19 +93,3 @@ def fetch(target):
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", nargs="?", default="pepper_os.tar.lzma", type=Path)
-    args = parser.parse_args()
-    try:
-        fetch(args.output)
-    except (OSError, ValueError, KeyError, tarfile.TarError, EOFError) as exc:
-        print(f"Could not fetch the Pepper runtime: {exc}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
